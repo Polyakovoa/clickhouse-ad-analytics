@@ -1,0 +1,23 @@
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Editors / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local dumps / logs / temp
+*.log
+*.tmp
+*.bak
+
+# Environment & secrets
+.env
+*.env
+
+# ClickHouse local data (если случайно сохранишь volume в папку проекта)
+clickhouse_data/
+clickhouse_logs/
