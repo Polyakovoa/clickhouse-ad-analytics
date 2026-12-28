@@ -1,6 +1,6 @@
 -- Проект ClickHouse: Аналитика рекламных кампаний (ad_analytics)
 -- Автор: Поляков Олег Андреевич (группа М25-555, НИЯУ МИФИ)
--- Файл 1: Создание БД, таблиц, загрузка справочников и событий
+-- Файл 1: Создание БД, таблиц, идемпотентная загрузка справочников и событий
 
 CREATE DATABASE IF NOT EXISTS ad_analytics;
 
@@ -63,7 +63,12 @@ PARTITION BY toYYYYMM(event_date)
 ORDER BY (campaign_id, event_date, channel_id)
 TTL event_date + INTERVAL 365 DAY;
 
--- 5. Заполнение справочника каналов (5 каналов)
+-- 5. Идемпотентная очистка перед загрузкой
+TRUNCATE TABLE ad_analytics.channels;
+TRUNCATE TABLE ad_analytics.campaigns;
+TRUNCATE TABLE ad_analytics.raw_ads_events;
+
+-- 6. Заполнение справочника каналов (5 каналов)
 INSERT INTO ad_analytics.channels (channel_id, channel_name, channel_type) VALUES
 (1, 'Яндекс.Директ', 'Paid Search'),
 (2, 'VK Реклама', 'Social Media'),
@@ -71,7 +76,7 @@ INSERT INTO ad_analytics.channels (channel_id, channel_name, channel_type) VALUE
 (4, 'Google Ads', 'Paid Search'),
 (5, 'Email-рассылка', 'Direct');
 
--- 6. Заполнение справочника кампаний (6 кампаний с разными аудиториями)
+-- 7. Заполнение справочника кампаний (6 кампаний с разными аудиториями)
 INSERT INTO ad_analytics.campaigns (campaign_id, campaign_name, channel_id, start_date, end_date, daily_budget, target_audience) VALUES
 (1, 'Brand Search Q4',      1, '2026-12-01', '2026-12-31', 15000.00, 'B2B Decision Makers'),
 (2, 'VK Retargeting',       2, '2026-12-01', '2026-12-31', 10000.00, 'Warm Leads 25-45'),
@@ -80,7 +85,8 @@ INSERT INTO ad_analytics.campaigns (campaign_id, campaign_name, channel_id, star
 (5, 'Competitors Search',   4, '2026-12-01', '2026-12-31', 12000.00, 'High Intent Buyers'),
 (6, 'VIP Newsletter',       5, '2026-12-01', '2026-12-31',  5000.00, 'Existing VIP Clients');
 
--- 7. Генерация 15 000 рекламных событий
+-- 8. Генерация 15 000 согласованных событий (воронка в каждый день каждой кампании)
+--    Даты строго попадают в [start_date, end_date] соответствующей кампании.
 INSERT INTO ad_analytics.raw_ads_events (
     event_id,
     event_date,
@@ -94,30 +100,32 @@ INSERT INTO ad_analytics.raw_ads_events (
 )
 SELECT
     generateUUIDv4() AS event_id,
-    toDate('2026-12-07') + (number % 20) AS event_date,
-    cid AS campaign_id,
-    multiIf(cid = 1, 1, cid = 2, 2, cid = 3, 3, cid = 4, 2, cid = 5, 4, 5) AS channel_id,
-    etype AS event_type,
+    c.start_date + (src.day_seq % (toUInt64(c.end_date - c.start_date) + 1)) AS event_date,
+    c.campaign_id,
+    c.channel_id,
+    src.etype AS event_type,
     multiIf(
-        etype = 'impression', toDecimal64(round(0.2 + (number % 10) * 0.05, 4), 4),
-        etype = 'click',      toDecimal64(round(8.0 + (number % 35) * 1.2, 4), 4),
+        src.etype = 'impression', toDecimal64(round(0.2 + (src.number % 10) * 0.05, 4), 4),
+        src.etype = 'click',      toDecimal64(round(8.0 + (src.number % 35) * 1.2, 4), 4),
         toDecimal64(0, 4)
     ) AS cost,
     if(
-        etype = 'conversion',
-        toDecimal64(round(800 + (number % 15) * 350, 4), 4),
+        src.etype = 'conversion',
+        toDecimal64(round(800 + (src.number % 15) * 350, 4), 4),
         toDecimal64(0, 4)
     ) AS revenue,
-    arrayElement(['mobile', 'desktop', 'tablet'], (number % 3) + 1) AS device,
-    arrayElement(['RU', 'KZ', 'BY', 'PL', 'DE'], (number % 5) + 1) AS country
+    arrayElement(['mobile', 'desktop', 'tablet'], (src.number % 3) + 1) AS device,
+    arrayElement(['RU', 'KZ', 'BY', 'PL', 'DE'], (src.number % 5) + 1) AS country
 FROM (
     SELECT
         number,
         (number % 6) + 1 AS cid,
+        intDiv(number, 600) AS day_seq,
         multiIf(
             (number % 100) < 85, 'impression',
             (number % 100) < 97, 'click',
             'conversion'
         ) AS etype
     FROM numbers(15000)
-);
+) AS src
+JOIN ad_analytics.campaigns AS c ON src.cid = c.campaign_id;
